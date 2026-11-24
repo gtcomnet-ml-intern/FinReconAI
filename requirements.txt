@@ -1,0 +1,20 @@
+fastapi
+uvicorn[standard]
+
+# Configuration and validation
+pydantic
+pydantic-settings
+
+# Database
+sqlalchemy
+sqlalchemy[asyncio]
+asyncpg
+alembic
+
+# Utilities
+python-dotenv
+
+# Testing
+pytest
+pytest-asyncio
+httpx
