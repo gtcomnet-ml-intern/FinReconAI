@@ -11,6 +11,18 @@ class Settings(BaseSettings):
 
     DATABASE_URL: str
 
+    # Fintech API integration
+    FINTECH_API_BASE_URL: str = "http://localhost:9000"
+    FINTECH_API_TOKEN: str | None = None
+    FINTECH_TRANSACTIONS_PATH: str = "/api/v1/transactions"
+
+    FINTECH_API_TIMEOUT: float = 10.0
+    FINTECH_API_MAX_RETRIES: int = 3
+    FINTECH_API_RETRY_DELAY: float = 0.5
+    FINTECH_API_PAGE_SIZE: int = 100
+    FINTECH_API_MAX_PAGES: int = 1000
+    
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
