@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     FINTECH_API_RETRY_DELAY: float = 0.5
     FINTECH_API_PAGE_SIZE: int = 100
     FINTECH_API_MAX_PAGES: int = 1000
+
+    FINTECH_SOURCE_SYSTEM: str = "fintech_app"
     
 
     model_config = SettingsConfigDict(
