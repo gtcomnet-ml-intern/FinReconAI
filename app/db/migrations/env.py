@@ -7,6 +7,11 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 from app.core.config import settings
 from app.db.base import Base
 from app.modules.financial_data.models import FinancialTransaction
+from app.modules.reconciliation.models import (
+    ReconciliationFindingRecord,
+    ReconciliationMatchRecord,
+    ReconciliationRun,
+)
 
 # Import models here as we create them.
 # Example:
