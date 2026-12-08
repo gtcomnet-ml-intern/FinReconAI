@@ -8,6 +8,12 @@ from app.modules.analytics.schemas.time_series import (
     TimeSeriesAnalytics,
     TimeSeriesBucket,
 )
+from app.modules.analytics.schemas.comparison import (
+    CurrencyPeriodComparison,
+    FinancialPeriodComparison,
+    MetricComparison,
+    StatusPeriodComparison,
+)
 
 __all__ = [
     "AnalyticsPeriod",
@@ -16,4 +22,8 @@ __all__ = [
     "TransactionStatusBreakdown",
     "TimeSeriesAnalytics",
     "TimeSeriesBucket",
+    "CurrencyPeriodComparison",
+    "FinancialPeriodComparison",
+    "MetricComparison",
+    "StatusPeriodComparison",
 ]
