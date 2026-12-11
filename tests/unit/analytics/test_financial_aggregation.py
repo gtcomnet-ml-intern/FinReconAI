@@ -8,6 +8,7 @@ import pytest
 from app.modules.analytics.schemas.period import AnalyticsPeriod
 from app.modules.analytics.services.financial_aggregation import (
     FinancialAggregationService,
+    FinancialAggregationAccumulator,
 )
 
 @pytest.fixture
@@ -46,6 +47,163 @@ def make_transaction(
             2026, 11, 15, tzinfo=timezone.utc
         ),
     )
+
+def make_record(
+    *,
+    account_id,
+    amount="1000.00",
+    transaction_type="CREDIT",
+    currency="NGN",
+    status="SUCCESSFUL",
+    created_at=None,
+    transaction_id=None,
+):
+    return SimpleNamespace(
+        id=transaction_id or uuid4(),
+        account_id=account_id,
+        amount=Decimal(amount),
+        transaction_type=transaction_type,
+        currency=currency,
+        status=status,
+        created_at=created_at or datetime(
+            2026, 11, 5, tzinfo=timezone.utc
+        ),
+    )
+
+def test_accumulator_processes_transactions_incrementally(
+    period,
+):
+    account_id = uuid4()
+
+    accumulator = FinancialAggregationAccumulator(
+        account_id=account_id,
+        period=period,
+    )
+
+    accumulator.add(
+        make_record(
+            account_id=account_id,
+            amount="1000.25",
+            transaction_type="CREDIT",
+        )
+    )
+
+    accumulator.add(
+        make_record(
+            account_id=account_id,
+            amount="250.10",
+            transaction_type="DEBIT",
+        )
+    )
+
+    summary = accumulator.build()
+
+    assert summary.total_transaction_count == 2
+
+    ngn = summary.currencies[0]
+
+    assert ngn.total_credit_amount == Decimal("1000.25")
+    assert ngn.total_debit_amount == Decimal("250.10")
+    assert ngn.net_movement == Decimal("750.15")
+
+
+def test_accumulator_builds_consistent_summary_after_multiple_batches(
+    period,
+):
+    account_id = uuid4()
+
+    accumulator = FinancialAggregationAccumulator(
+        account_id=account_id,
+        period=period,
+    )
+
+    first_batch = [
+        make_record(account_id=account_id, amount="100"),
+        make_record(
+            account_id=account_id,
+            amount="50",
+            transaction_type="DEBIT",
+        ),
+    ]
+
+    second_batch = [
+        make_record(account_id=account_id, amount="200"),
+        make_record(
+            account_id=account_id,
+            amount="75",
+            transaction_type="DEBIT",
+        ),
+    ]
+
+    for transaction in first_batch:
+        accumulator.add(transaction)
+
+    for transaction in second_batch:
+        accumulator.add(transaction)
+
+    summary = accumulator.build()
+
+    assert summary.total_transaction_count == 4
+
+    ngn = summary.currencies[0]
+
+    assert ngn.total_credit_amount == Decimal("300")
+    assert ngn.total_debit_amount == Decimal("125")
+    assert ngn.net_movement == Decimal("175")
+
+def test_accumulator_rejects_duplicate_transaction_ids(
+    period,
+):
+    account_id = uuid4()
+    transaction_id = uuid4()
+
+    accumulator = FinancialAggregationAccumulator(
+        account_id=account_id,
+        period=period,
+    )
+
+    first = make_record(
+        account_id=account_id,
+        transaction_id=transaction_id,
+    )
+
+    duplicate = make_record(
+        account_id=account_id,
+        transaction_id=transaction_id,
+    )
+
+    accumulator.add(first)
+
+    with pytest.raises(ValueError, match="Duplicate transaction ID"):
+        accumulator.add(duplicate)
+
+def test_aggregation_service_uses_accumulator(
+    period,
+):
+    account_id = uuid4()
+
+    transactions = [
+        make_record(
+            account_id=account_id,
+            amount="500",
+        ),
+        make_record(
+            account_id=account_id,
+            amount="100",
+            transaction_type="DEBIT",
+        ),
+    ]
+
+    service = FinancialAggregationService()
+
+    summary = service.aggregate(
+        account_id=account_id,
+        period=period,
+        transactions=transactions,
+    )
+
+    assert summary.total_transaction_count == 2
+    assert summary.currencies[0].net_movement == Decimal("400")
 
 def test_aggregates_credits_and_debits(
     service,
@@ -344,3 +502,98 @@ def test_empty_period_returns_zero_summary(
     assert result.total_transaction_count == 0
     assert result.currencies == []
     assert result.status_breakdown == []
+
+def test_perserves_decimal_precision(
+    service,
+    account_id,
+    period,
+):
+    transactions = [
+        make_transaction(
+            account_id=account_id,
+            amount="0.10",
+        ),
+        make_transaction(
+            account_id=account_id,
+            amount="0.20",
+        ),
+    ]
+
+    result = service.aggregate(
+        account_id=account_id,
+        period=period,
+        transactions=transactions,
+    )
+
+    assert (
+        result.currencies[0].total_credit_amount
+        == Decimal("0.30")
+    )
+
+def test_aggregates_reversed_transactions_separately(
+    service,
+    account_id,
+    period,
+):
+    transactions = [
+        make_transaction(
+            account_id=account_id,
+            amount="1500",
+            status="REVERSED",
+        ),
+        make_transaction(
+            account_id=account_id,
+            amount="2000",
+            status="SUCCESSFUL",
+        ),
+    ]
+
+    result = service.aggregate(
+        account_id=account_id,
+        period=period,
+        transactions=transactions,
+    )
+
+    by_status = {
+        item.status: item
+        for item in result.status_breakdown
+    }
+
+    assert by_status["REVERSED"].transaction_count == 1
+    assert by_status["REVERSED"].credit_amount == Decimal("1500")
+
+    assert by_status["SUCCESSFUL"].transaction_count == 1
+
+def test_rejects_invalid_currency(
+    service,
+    account_id,
+    period,
+):
+    transaction = make_transaction(
+        account_id=account_id,
+        currency="NAIRA",
+    )
+
+    with pytest.raises(ValueError):
+        service.aggregate(
+            account_id=account_id,
+            period=period,
+            transactions=[transaction],
+        )
+
+def test_rejects_blanks_transaction_status(
+    service,
+    account_id,
+    period,
+):
+    transaction = make_transaction(
+        account_id=account_id,
+        status=" ",
+    )
+
+    with pytest.raises(ValueError):
+        service.aggregate(
+            account_id=account_id,
+            period=period,
+            transactions=[transaction]
+        )

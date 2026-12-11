@@ -40,9 +40,10 @@ class FinancialTransaction(Base):
             name="ck_financial_transactions_type",
         ),
         Index(
-            "ix_financial_transactions_account_created",
+            "ix_financial_transactions_account_created_id",
             "account_id",
             "created_at",
+            "id",
         ),
         Index(
             "ix_financial_transactions_account_status",

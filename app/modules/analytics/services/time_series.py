@@ -1,5 +1,5 @@
-from datetime import datetime, time, timedelta
-from typing import Iterable
+from datetime import datetime, time, timedelta, timezone
+from typing import AsyncIterable, Iterable
 from uuid import UUID
 
 from app.modules.analytics.enums import PeriodGranularity
@@ -9,81 +9,106 @@ from app.modules.analytics.schemas.time_series import (
     TimeSeriesBucket,
 )
 from app.modules.analytics.services.financial_aggregation import (
+    FinancialAggregationAccumulator,
     FinancialAggregationService,
     TransactionRecord,
 )
 
-class TimeSeriesAnalyticsService:
-    def __init__(
-        self,
-        aggregation_service: FinancialAggregationService | None = None,
-    ):
-        self.aggregation_service = (
-            aggregation_service or FinancialAggregationService()
-        )
 
-    def aggregate(
+class TimeSeriesAggregationAccumulator:
+    """
+    Incrementally aggregates transactions into calendar-based buckets.
+
+    A single validation accumulator checks account ownership, transaction
+    validity and duplicate IDs across the entire input stream.
+    """
+
+    def __init__(
         self,
         *,
         account_id: UUID,
         period: AnalyticsPeriod,
-        transactions: Iterable[TransactionRecord],
-        granularity: PeriodGranularity | None = None,
-    ) -> TimeSeriesAnalytics:
-        selected_granularity = granularity or period.granularity
+        granularity: PeriodGranularity,
+        aggregation_service: FinancialAggregationService,
+    ):
+        self.account_id = account_id
+        self.period = period
+        self.granularity = granularity
+        self.aggregation_service = aggregation_service
 
-        if selected_granularity is None:
-            raise ValueError("A time-series granularity is required")
-
-        transaction_list = list(transactions)
-
-        # Validate ownership, timestamps, transaction data and duplicate IDs
-        # across the entire requested period.
-        self.aggregation_service.aggregate(
-            account_id=account_id,
+        self.intervals = TimeSeriesAnalyticsService._build_intervals(
             period=period,
-            transactions=transaction_list,
+            granularity=granularity,
         )
 
-        intervals = self._build_intervals(
-            period=period,
-            granularity=selected_granularity,
+        # Validate every transaction and track duplicate IDs globally.
+        self.validation_accumulator = (
+            aggregation_service.create_accumulator(
+                account_id=account_id,
+                period=period,
+            )
         )
 
-        transactions_by_bucket: list[list[TransactionRecord]] = [
-            [] for _ in intervals
+        # Bucket accumulators only maintain their financial totals.
+        self.bucket_accumulators = [
+            FinancialAggregationAccumulator(
+                account_id=account_id,
+                period=AnalyticsPeriod(
+                    start_at=bucket_start,
+                    end_at=bucket_end,
+                    granularity=granularity,
+                ),
+                track_duplicate_ids=False,
+            )
+            for bucket_start, bucket_end in self.intervals
         ]
 
-        for transaction in transaction_list:
-            if not period.start_at <= transaction.created_at < period.end_at:
-                continue
+        self.bucket_starts = [
+            bucket_start for bucket_start, _ in self.intervals 
+        ]
 
-            local_created_at = transaction.created_at.astimezone(
-                period.start_at.tzinfo
-            )
+    def add(self, transaction: TransactionRecord) -> None:
+        # Always validate, even if the transaction is outside the period.
+        self.validation_accumulator.add(transaction)
 
-            for index, (bucket_start, bucket_end) in enumerate(intervals):
-                if bucket_start <= local_created_at < bucket_end:
-                    transactions_by_bucket[index].append(transaction)
-                    break
+        if not (
+            self.period.start_at
+            <= transaction.created_at
+            < self.period.end_at 
+        ): 
+            return
 
+        local_created_at = transaction.created_at.astimezone(
+            self.period.start_at.tzinfo
+        )
+
+        # Find the most recent bucket start not later than this transaction.
+        from bisect import bisect_right
+
+        bucket_index = bisect_right(
+            self.bucket_starts,
+            local_created_at, 
+        ) - 1
+
+        if bucket_index < 0:
+            return
+
+        bucket_start, bucket_end = self.intervals[bucket_index]
+
+        if bucket_start <= local_created_at < bucket_end:
+            self.bucket_accumulators[bucket_index].add(transaction)
+
+    def build(self) -> TimeSeriesAnalytics:
         buckets = []
 
-        for (bucket_start, bucket_end), bucket_transactions in zip(
-            intervals,
-            transactions_by_bucket,
+        for (
+            bucket_start,
+            bucket_end,
+        ), accumulator in zip(
+            self.intervals,
+            self.bucket_accumulators, 
         ):
-            bucket_period = AnalyticsPeriod(
-                start_at=bucket_start,
-                end_at=bucket_end,
-                granularity=selected_granularity,
-            )
-
-            summary = self.aggregation_service.aggregate(
-                account_id=account_id,
-                period=bucket_period,
-                transactions=bucket_transactions,
-            )
+            summary = accumulator.build()
 
             buckets.append(
                 TimeSeriesBucket(
@@ -96,12 +121,82 @@ class TimeSeriesAnalyticsService:
             )
 
         return TimeSeriesAnalytics(
-            account_id=account_id,
-            period_start=period.start_at,
-            period_end=period.end_at,
-            granularity=selected_granularity,
+            account_id=self.account_id,
+            period_start=self.period.start_at,
+            period_end=self.period.end_at,
+            granularity=self.granularity,
             buckets=buckets,
         )
+
+
+
+class TimeSeriesAnalyticsService:
+    def __init__(
+        self,
+        aggregation_service: FinancialAggregationService | None = None,
+    ):
+        self.aggregation_service = (
+            aggregation_service or FinancialAggregationService()
+        )
+
+    def create_accumulator(
+        self,
+        *,
+        account_id: UUID,
+        period: AnalyticsPeriod,
+        granularity: PeriodGranularity | None = None,
+    ) -> TimeSeriesAggregationAccumulator:
+        selected_granularity = granularity or period.granularity
+
+        if selected_granularity is None:
+            raise ValueError("A time series granularity is required")
+
+        return TimeSeriesAggregationAccumulator(
+            account_id=account_id,
+            period=period,
+            granularity=selected_granularity,
+            aggregation_service=self.aggregation_service, 
+        )
+
+    def aggregate(
+        self,
+        *,
+        account_id: UUID,
+        period: AnalyticsPeriod,
+        transactions: Iterable[TransactionRecord],
+        granularity: PeriodGranularity | None = None,
+    ) -> TimeSeriesAnalytics:
+        """Preserves the existing synchronous interface."""
+        accumulator = self.create_accumulator(
+            account_id=account_id,
+            period=period,
+            granularity=granularity,
+        )
+
+        for transaction in transactions:
+            accumulator.add(transaction)
+
+        return accumulator.build()
+
+    async def aggregate_stream(
+        self,
+        *,
+        account_id: UUID,
+        period: AnalyticsPeriod,
+        transactions: AsyncIterable[TransactionRecord],
+        granularity: PeriodGranularity | None = None,
+    ) -> TimeSeriesAnalytics:
+        """Aggregates an asynchronous transaction stream."""
+        accumulator = self.create_accumulator(
+            account_id=account_id,
+            period=period,
+            granularity=granularity,
+        )
+
+        async for transaction in transactions:
+            accumulator.add(transaction)
+
+        return accumulator.build()
 
     @classmethod
     def _build_intervals(

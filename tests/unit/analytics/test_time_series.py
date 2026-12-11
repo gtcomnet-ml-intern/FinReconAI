@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4, UUID
+from datetime import timedelta 
 
 import pytest
 
@@ -40,6 +41,10 @@ def make_transaction(
         status=status,
         created_at=created_at,
     )
+
+async def transaction_stream(transactions):
+    for transaction in transactions:
+        yield transaction 
 
 
 def test_daily_time_series_creates_calendar_day_buckets(
@@ -317,4 +322,229 @@ def test_time_series_rejects_wrong_account(
             period=period,
             transactions=[transaction],
             granularity=PeriodGranularity.DAILY,
+        )
+
+def test_daily_series_clips_partial_period_boundaries(
+    service,
+    account_id,
+):
+    period = AnalyticsPeriod(
+        start_at=datetime(
+            2026, 11, 1, 10, tzinfo=timezone.utc 
+        ),
+        end_at=datetime(
+            2026, 11, 3, 15, tzinfo=timezone.utc 
+        ),
+    )
+
+    result = service.aggregate(
+        account_id=account_id,
+        period=period,
+        transactions=[],
+        granularity=PeriodGranularity.DAILY,
+    )
+
+    assert len(result.buckets) == 3
+
+    assert result.buckets[-1].bucket_start == datetime(
+        2026, 11, 3, 0, tzinfo=timezone.utc 
+    )
+    assert result.buckets[-1].bucket_end == period.end_at 
+
+def test_assigns_transactions_using_period_timezone(
+    service,
+    account_id,
+):
+    local_timezone = timezone(timedelta(hours=1))
+
+    period = AnalyticsPeriod(
+        start_at=datetime(
+            2026, 11, 1, 0, tzinfo=local_timezone
+        ),
+        end_at=datetime(
+            2026, 11, 2, 0, tzinfo=local_timezone
+        ),
+    )
+
+    transaction = make_transaction(
+        account_id,
+        datetime(
+            2026, 11, 1, 22, 30, tzinfo=timezone.utc 
+        ),
+    )
+
+    result = service.aggregate(
+        account_id=account_id,
+        period=period,
+        transactions=[transaction],
+        granularity=PeriodGranularity.DAILY,
+    )
+
+    assert len(result.buckets) == 1
+    assert result.buckets[0].total_transaction_count == 1
+
+@pytest.mark.asyncio
+async def test_aggregate_stream_matches_regular_aggregation(
+    service,
+    account_id,
+):
+    period = AnalyticsPeriod(
+        start_at=datetime(2026, 11, 1, tzinfo=timezone.utc),
+        end_at=datetime(2026, 11, 4, tzinfo=timezone.utc),
+    )
+
+    transactions = [
+        make_transaction(
+            account_id,
+            datetime(2026, 11, 1, 10, tzinfo=timezone.utc),
+            amount="5000",
+        ),
+        make_transaction(
+            account_id,
+            datetime(2026, 11, 2, 12, tzinfo=timezone.utc),
+            amount="2000",
+            transaction_type="DEBIT",
+        ),
+        make_transaction(
+            account_id,
+            datetime(2026, 11, 3, 14, tzinfo=timezone.utc),
+            amount="100",
+            currency="USD",
+        ),
+    ]
+
+    expected = service.aggregate(
+        account_id=account_id,
+        period=period,
+        transactions=transactions,
+        granularity=PeriodGranularity.DAILY,
+    )
+
+    actual = await service.aggregate_stream(
+        account_id=account_id,
+        period=period,
+        transactions=transaction_stream(transactions),
+        granularity=PeriodGranularity.DAILY,
+    )
+
+    assert actual == expected
+
+
+@pytest.mark.asyncio
+async def test_aggregate_stream_preserves_empty_buckets(
+    service,
+    account_id,
+):
+    period = AnalyticsPeriod(
+        start_at=datetime(2026, 11, 1, tzinfo=timezone.utc),
+        end_at=datetime(2026, 11, 4, tzinfo=timezone.utc),
+    )
+
+    result = await service.aggregate_stream(
+        account_id=account_id,
+        period=period,
+        transactions=transaction_stream([]),
+        granularity=PeriodGranularity.DAILY,
+    )
+
+    assert len(result.buckets) == 3
+
+    assert all(
+        bucket.total_transaction_count == 0
+        for bucket in result.buckets 
+    )
+
+@pytest.mark.asyncio
+async def test_aggregate_stream_excludes_transactions_outside_period(
+    service,
+    account_id,
+):
+    period = AnalyticsPeriod(
+        start_at=datetime(2026, 11, 1, tzinfo=timezone.utc),
+        end_at=datetime(2026, 11, 3, tzinfo=timezone.utc),
+    )
+
+    transactions = [
+        make_transaction(
+            account_id,
+            datetime(2026, 10, 31, 23, tzinfo=timezone.utc),
+        ),
+        make_transaction(
+            account_id,
+            datetime(2026, 11, 1, 10, tzinfo=timezone.utc),
+        ),
+        make_transaction(
+            account_id,
+            datetime(2026, 11, 3, 0, tzinfo=timezone.utc),
+        ),
+    ]
+
+    result = await service.aggregate_stream(
+        account_id=account_id,
+        period=period,
+        transactions=transaction_stream(transactions),
+        granularity=PeriodGranularity.DAILY,
+    )
+
+    assert sum(
+        bucket.total_transaction_count
+        for bucket in result.buckets 
+    ) == 1
+
+@pytest.mark.asyncio
+async def test_aggregate_stream_rejects_wrong_account(
+    service,
+    account_id,
+):
+    period = AnalyticsPeriod(
+        start_at=datetime(2026, 11, 1, tzinfo=timezone.utc),
+        end_at=datetime(2026, 11, 2, tzinfo=timezone.utc),
+    )
+
+    transaction = make_transaction(
+        uuid4(),
+        datetime(2026, 11, 1, 10, tzinfo=timezone.utc),
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="does not belong to the requested account",
+    ):
+        await service.aggregate_stream(
+            account_id=account_id,
+            period=period,
+            transactions=transaction_stream([transaction]),
+            granularity=PeriodGranularity.DAILY,
+        )
+
+@pytest.mark.asyncio
+async def test_aggregate_stream_rejects_duplicate_ids_across_buckets(
+    service,
+    account_id,
+):
+    period = AnalyticsPeriod(
+        start_at=datetime(2026, 11, 1, tzinfo=timezone.utc),
+        end_at=datetime(2026, 11, 3, tzinfo=timezone.utc),
+    )
+
+    transaction_id = uuid4()
+
+    first = make_transaction(
+        account_id,
+        datetime(2026, 11, 1, 10, tzinfo=timezone.utc),
+    )
+    second = make_transaction(
+        account_id,
+        datetime(2026, 11, 2, 10, tzinfo=timezone.utc),
+    )
+
+    first.id = transaction_id
+    second.id = transaction_id
+
+    with pytest.raises(ValueError, match="Duplicate transaction ID"):
+        await service.aggregate_stream(
+            account_id=account_id,
+            period=period,
+            transactions=transaction_stream([first, second]),
+            granularity=PeriodGranularity.DAILY, 
         )
