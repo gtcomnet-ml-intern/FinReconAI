@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pydantic import SecretStr 
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -23,7 +24,10 @@ class Settings(BaseSettings):
     FINTECH_API_MAX_PAGES: int = 1000
 
     FINTECH_SOURCE_SYSTEM: str = "fintech_app"
-    
+
+    OPENAI_API_KEY: SecretStr | None = None
+    OPENAI_MODEL: str = "gpt-6.1-terra"
+    OPENAI_TIMEOUT_SECONDS: float = 30.0
 
     model_config = SettingsConfigDict(
         env_file=".env",

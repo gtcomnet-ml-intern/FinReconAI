@@ -16,8 +16,15 @@ from app.modules.analytics.schemas.period import AnalyticsPeriod
 @pytest.fixture
 def valid_period():
     return AnalyticsPeriod(
-        start_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
-        end_at=datetime(2026, 2, 1, tzinfo=timezone.utc),
+        start_at=datetime(
+            2026, 1, 1, 0, 0,
+            tzinfo=timezone.utc,
+        ),
+        end_at=datetime(
+            2026, 2, 1, 0, 0,
+            tzinfo=timezone.utc,
+        ),
+        granularity=PeriodGranularity.MONTHLY,
     )
 
 def test_financial_summary_input_accepts_valid_period(valid_period):
@@ -35,11 +42,27 @@ def test_financial_summary_input_rejects_account_id(valid_period):
 def test_time_series_input_accepts_valid_arguments(valid_period):
     result = GetFinancialTimeSeriesInput(
         period=valid_period,
-        granularity=PeriodGranularity.MONTHLY,
+    )
+    assert result.period.granularity == PeriodGranularity.MONTHLY
+
+def test_time_series_input_rejects_missing_granularity():
+    period = AnalyticsPeriod(
+        start_at=datetime(
+            2026, 1, 1, 0, 0,
+            tzinfo=timezone.utc,
+        ),
+        end_at=datetime(
+            2026, 2, 1, 0, 0,
+            tzinfo=timezone.utc,
+        ),
+        granularity=None,
     )
 
-    assert result.period == valid_period
-    assert result.granularity == PeriodGranularity.MONTHLY
+    with pytest.raises(
+        ValidationError,
+        match="A granularity is required",
+    ):
+        GetFinancialTimeSeriesInput(period=period)
 
 def test_time_series_input_rejects_invalid_granularity(valid_period):
     with pytest.raises(ValidationError):

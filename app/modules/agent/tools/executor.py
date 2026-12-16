@@ -1,4 +1,5 @@
 from typing import Any
+import json
 
 from pydantic import BaseModel, ValidationError
 
@@ -69,7 +70,21 @@ class FinancialToolExecutor:
 
             if not isinstance(data, dict):
                 raise TypeError(
-                    "Financial tools must be return dictionaries."
+                    "Financial tools must return dictionaries."
+                )
+
+            serialized_data = json.dumps(
+                data,
+                ensure_ascii=False,
+                default=str,
+            )
+
+            if len(serialized_data) > context.policy.max_tool_output_chars:
+                return AgentToolResult(
+                    call_id=tool_call.call_id,
+                    tool_name=tool_call.tool_name,
+                    success=False,
+                    error="TOOL_OUTPUT_LIMIT_EXCEEDED",
                 )
 
             return AgentToolResult(
@@ -86,5 +101,5 @@ class FinancialToolExecutor:
                 call_id=tool_call.call_id,
                 tool_name=tool_call.tool_name,
                 success=False,
-                error="TOOL_EXECUTION_FAILED"
+                error="TOOL_EXECUTION_FAILED",
             )
