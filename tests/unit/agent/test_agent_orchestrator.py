@@ -119,7 +119,7 @@ async def test_executes_tool_and_returns_final_answer(
         ),
         AgentMessage(
             role="assistant",
-            content="Your account recorded 20 transactions."
+            content="Your account recorded 20 transactions. [evidence:call_123]"
         ),
     ]
 
@@ -166,7 +166,7 @@ async def test_tool_result_is_added_to_conversation(
         ),
         AgentMessage(
             role="assistant",
-            content="Here is your summary."
+            content="Here is your summary. [evidence:call_456]"
         ),
     ]
 
@@ -197,8 +197,9 @@ async def test_tool_result_is_added_to_conversation(
 
     content = json.loads(tool_messages[0].content)
 
-    assert content["success"] is True
-    assert content["data"]["Total_transaction_count"] == 10
+    assert content["data_classification"] == "UNTRUSTED_FINANCIAL_DATA"
+    assert content["result"]["success"] is True
+    assert content["result"]["data"] == {"Total_transaction_count": 10}
 
 @pytest.mark.asyncio
 async def test_stops_when_tool_call_limit_is_exceeded(
@@ -305,7 +306,7 @@ async def test_uses_trusted_context_for_tool_execution(
         ),
         AgentMessage(
             role="assistant",
-            content="Summary complete.",
+            content="Summary complete. [evidence:call_789]",
         ),
     ]
 
@@ -354,7 +355,7 @@ async def test_executes_multiple_tool_calls(
         ),
         AgentMessage(
             role="assistant",
-            content="Here is your financial analysis.",
+            content="Here is your financial analysis. [evidence:call_1] [evidence:call_2].",
         ),
     ]
 
@@ -419,7 +420,7 @@ async def test_preserves_multiple_tool_results(
         ),
         AgentMessage(
             role="assistant",
-            content="Analysis complete."
+            content="Analysis complete. [evidence:call_1] [evidence:call_2]."
         ),
     ]
 
@@ -463,8 +464,8 @@ async def test_preserves_multiple_tool_results(
     first_result = json.loads(tool_messages[0].content)
     second_result = json.loads(tool_messages[1].content)
 
-    assert first_result["data"]["total_transaction_count"] == 20
-    assert second_result["data"]["bucket_count"] == 4
+    assert first_result["result"]["data"] == {"total_transaction_count": 20}
+    assert second_result["result"]["data"] == {"bucket_count": 4}
 
 
 @pytest.mark.asyncio
@@ -518,8 +519,8 @@ async def test_returns_failed_tool_result_to_provider(
 
     content = json.loads(tool_message.content)
 
-    assert content["success"] is False
-    assert content["error"] == "TOOL_EXECUTION_FAILED"
+    assert content["result"]["success"] is False
+    assert content["result"]["error"] == "TOOL_EXECUTION_FAILED"
 
 @pytest.mark.asyncio
 async def test_rejects_duplicate_tool_call_ids(
@@ -736,4 +737,46 @@ async def test_timeout_cancels_provider_operation(
     assert started.is_set()
     assert cancelled.is_set()
 
+
+@pytest.mark.asyncio
+async def test_orchestrator_sanitizes_final_answer(
+    orchestrator,
+    request,
+    context,
+    provider,
+):
+    provider.generate.return_value = AgentMessage(
+        role="assistant",
+        content=(
+            "Your financial summary is ready. "
+            "Internal api_key=sk-secret123"
+        ),
+    )
+
+    response = await orchestrator.run(
+        request=request,
+        context=context,
+    )
+
+    assert "sk-secret123" not in response.answer
+    assert "[REDACTED]" in response.answer
+    assert "Your financial summary is ready." in response.answer
+
+@pytest.mark.asyncio
+async def test_orchestrator_rejects_answer_that_becomes_empty(
+    orchestrator,
+    request,
+    context,
+    provider,
+):
+    provider.generate.return_value = AgentMessage(
+        role="assistant",
+        content="   ",
+    )
+
+    with pytest.raises(AgentOrchestrationError):
+        await orchestrator.run(
+            request=request,
+            context=context,
+        )
 

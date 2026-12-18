@@ -10,6 +10,18 @@ from app.modules.agent.schemas.agent_response import AgentResponse
 from app.modules.agent.services.message_builder import AgentMessageBuilder
 from app.modules.agent.tools.executor import FinancialToolExecutor
 from app.modules.agent.tools.registry import FinancialToolRegistry
+from app.modules.agent.services.tool_result_serializer import (
+    serialize_tool_result,
+)
+from app.modules.agent.services.response_sanitizer import (
+    AgentResponseSanitizer,
+)
+from app.modules.agent.services.evidence_tracker import (
+    FinancialEvidenceTracker,
+)
+from app.modules.agent.services.response_grounding import (
+    AgentResponseGroundingValidator,
+)
 
 
 class AgentOrchestrationError(Exception):
@@ -41,11 +53,22 @@ class AgentOrchestrator:
         registry: FinancialToolRegistry,
         tool_executor: FinancialToolExecutor,
         message_builder: AgentMessageBuilder,
+        response_sanitizer: AgentResponseSanitizer | None = None,
+        response_grounding_validator: (
+            AgentResponseGroundingValidator | None 
+        ) = None,
     ) -> None:
         self.provider = provider
         self.registry = registry
         self.tool_executor = tool_executor
         self.message_builder = message_builder
+        self.response_sanitizer = (
+            response_sanitizer or AgentResponseSanitizer()
+        )
+        self.response_grounding_validator = (
+            response_grounding_validator
+            or AgentResponseGroundingValidator()
+        )
 
     async def run(
         self,
@@ -88,6 +111,8 @@ class AgentOrchestrator:
             for tool in self.registry.list_tools()
         ]
 
+        evidence_tracker = FinancialEvidenceTracker()
+
         tool_calls_used = 0
 
         for iteration in range(
@@ -115,7 +140,19 @@ class AgentOrchestrator:
 
             # 3. No tool calls means the assistant has finished.
             if not assistant_message.tool_calls:
-                answer = (assistant_message.content or "").strip()
+
+                answer = assistant_message.content or ""
+
+                self.response_grounding_validator.validate(
+                    answer=answer,
+                    evidence_tracker=evidence_tracker,
+                )
+
+                answer = self.response_sanitizer.sanitize(
+                    answer
+                )
+
+
 
                 if not answer:
                     raise AgentOrchestrationError(
@@ -152,6 +189,8 @@ class AgentOrchestrator:
                     context=context,
                 )
 
+                evidence_tracker.record(result)
+
                 tool_calls_used+= 1
 
                 # 6. Append the tool result to the conversation.
@@ -160,10 +199,7 @@ class AgentOrchestrator:
                         role="tool",
                         tool_call_id=result.call_id,
                         tool_name=result.tool_name,
-                        content=json.dumps(
-                            result.model_dump(mode="json"),
-                            ensure_ascii=False,
-                        ),
+                        content=serialize_tool_result(result),
                     )
                 )
 
@@ -171,6 +207,7 @@ class AgentOrchestrator:
         raise AgentOrchestrationError(
             "The agent reached its maximum number of iterations."
         )
+
 
     @staticmethod
     def _validate_assistant_message(
@@ -199,3 +236,5 @@ class AgentOrchestrator:
             raise AgentOrchestrationError(
                 "The provider returned duplicate tool call IDs."
             )
+
+       

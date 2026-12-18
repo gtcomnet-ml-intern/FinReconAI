@@ -313,7 +313,7 @@ async def test_agent_cannot_access_another_accounts_transactions(
 
     tool_result = json.loads(tool_messages[0].content)
 
-    assert tool_result["success"] is True
+    assert tool_result["result"]["success"] is True
 
     serialized_tool_result = json.dumps(
         tool_result,
@@ -464,9 +464,9 @@ async def test_agent_returns_monthly_financial_time_series(
 
     tool_result = json.loads(tool_message.content)
 
-    assert tool_result["success"] is True
+    assert tool_result["result"]["success"] is True
 
-    data = tool_result["data"]
+    data = tool_result["result"]["data"]
 
     assert len(data["buckets"]) == 3
 
@@ -634,9 +634,9 @@ async def test_agent_compares_financial_periods_using_persisted_transactions(
 
     tool_result = json.loads(tool_messages[0].content)
 
-    assert tool_result["success"] is True
+    assert tool_result["result"]["success"] is True
 
-    data = tool_result["data"]
+    data = tool_result["result"]["data"]
 
     # Inspect the actual comparison metrics.
     serialized_result = json.dumps(
@@ -834,13 +834,13 @@ async def test_agent_executes_multiple_financial_tools(
     summary_result = results_by_call_id["q1_summary_call"]
     time_series_result = results_by_call_id["q1_timeseries_call"]
 
-    assert summary_result["success"] is True
-    assert time_series_result["success"] is True
+    assert summary_result["result"]["success"] is True
+    assert time_series_result["result"]["success"] is True
 
     # 9. Verify the summary result
 
     summary_json = json.dumps(
-        summary_result["data"],
+        summary_result["result"]["data"],
         ensure_ascii=False,
     )
 
@@ -851,7 +851,7 @@ async def test_agent_executes_multiple_financial_tools(
 
     # 10. Verify the time-series result
 
-    time_series_data = time_series_result["data"]
+    time_series_data = time_series_result["result"]["data"]
 
     assert len(time_series_data["buckets"]) == 3
 
